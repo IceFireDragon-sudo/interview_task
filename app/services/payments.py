@@ -1,5 +1,6 @@
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.models.outbox import OutboxMessage
 from app.models.payment import Payment
 from app.repositories.payments import get_payment_by_idempotency_key
 from app.schemas.payment import PaymentCreate
@@ -23,9 +24,17 @@ async def create_payment(
         webhook_url=str(payment_in.webhook_url),
     )
 
-    session.add(payment)
-
     try:
+        session.add(payment)
+        await session.flush()
+
+        session.add(
+            OutboxMessage(
+                aggregate_id=payment.id,
+                event_type="payment.created",
+                payload={"payment_id": str(payment.id)},
+            )
+        )
         await session.commit()
     except IntegrityError:
         await session.rollback()
