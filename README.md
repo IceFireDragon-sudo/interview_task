@@ -6,15 +6,15 @@
 
 - `POST /api/v1/payments` - создание платежа.
 - `GET /api/v1/payments/{payment_id}` - получение платежа.
-- Статический API key в заголовке `X-API-Key`.
+- Статический API key в заголовке `X-API-Key` для всех HTTP-маршрутов.
 - Idempotency key в заголовке `Idempotency-Key`.
 - Таблицы `payments` и `outbox`.
 - Outbox pattern: платеж и outbox-событие создаются в одной транзакции.
-- Отдельный outbox worker публикует события в RabbitMQ.
+- Отдельный outbox worker публикует события с подтверждением RabbitMQ. При сбое он продолжает попытки, в том числе для записей со старым статусом `failed`.
 - FastStream consumer обрабатывает платежи из `payments.new`.
 - Эмуляция обработки платежа: 2-5 секунд, 90% `succeeded`, 10% `failed`.
-- Webhook с 3 попытками и задержками `1`, `2`, `4` секунды.
-- Retry queue и DLQ `payments.dlq`.
+- До трёх попыток отправки webhook на платёж с паузами 1 и 2 секунды. Счётчик и результат доставки сохраняются в PostgreSQL.
+- До трёх попыток обработки сообщения с паузами 2 и 4 секунды, затем DLQ `payments.dlq`.
 - Unit и integration тесты.
 
 ## Стек
@@ -38,10 +38,13 @@ docker compose up --build
 После старта:
 
 - API: `http://localhost:8000`
-- Swagger UI: `http://localhost:8000/docs`
+- Swagger UI и OpenAPI: `/docs` и `/openapi.json`. Их запросы также требуют заголовок `X-API-Key`.
 - RabbitMQ UI: `http://localhost:15672`
 - RabbitMQ login/password: `guest` / `guest`
 - API key: `secret-api-key`
+
+RabbitMQ хранит очереди и сообщения в именованном томе `rabbitmq_data`.
+При обновлении старого окружения с непустыми очередями укажите существующий том RabbitMQ и прежний hostname в Compose override перед пересозданием контейнера. Эти значения доступны через `docker inspect` старого контейнера.
 
 Остановить и удалить данные:
 
@@ -54,6 +57,7 @@ docker compose down -v
 ### Создание платежа
 
 Для проверки webhook удобно создать временный URL на `https://webhook.site` и подставить его в `webhook_url`.
+Webhook отправляется только на публичные HTTP(S)-адреса. Consumer проверяет IP из DNS и подключается к проверенному адресу. Локальные и частные адреса блокируются, HTTP-редиректы не выполняются.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/payments \
@@ -93,6 +97,7 @@ curl http://localhost:8000/api/v1/payments/<payment_id> \
 ### Проверка идемпотентности
 
 Повторите `POST /api/v1/payments` с тем же `Idempotency-Key`. Сервис вернет тот же `payment_id` и не создаст дубль.
+Ключ после удаления пробелов по краям должен содержать не более 255 символов.
 
 ## Проверка работы
 
@@ -156,7 +161,7 @@ docker compose logs consumer --tail=80
 
 ## DLQ
 
-Для проверки DLQ создайте платеж с нерабочим webhook:
+Для проверки DLQ создайте платеж с заведомо заблокированным локальным адресом:
 
 ```bash
 curl -s -X POST http://localhost:8000/api/v1/payments \
@@ -172,7 +177,7 @@ curl -s -X POST http://localhost:8000/api/v1/payments \
   }'
 ```
 
-После webhook retry сообщение должно попасть в очередь `payments.dlq`. Проверить можно в RabbitMQ UI:
+Consumer пропустит HTTP-запрос и отправит сообщение в `payments.dlq`. Чтобы проверить три попытки с паузами 1 и 2 секунды, подставьте публичный URL, отвечающий HTTP 503. Проверить очередь можно в RabbitMQ UI:
 
 ```text
 http://localhost:15672
@@ -181,9 +186,16 @@ http://localhost:15672
 ## RabbitMQ topology
 
 - exchange `payments`, routing key `payments.new`, queue `payments.new`;
-- exchange `payments.retry`, routing key `payments.retry`, queue `payments.retry`;
-- retry queue имеет TTL `2000` мс и возвращает сообщение в `payments.new`;
-- exchange `payments.dlx`, routing key `payments.dlq`, queue `payments.dlq`.
+- exchange `payments.dlx`, routing key `payments.dlq`, queue `payments.dlq`;
+- очередь `payments.retry` с TTL 2000 мс возвращает в `payments.new` сообщения, отложенные предыдущей версией.
+
+Consumer фиксирует каждую попытку обработки в PostgreSQL до начала работы и повторяет обработку с паузами 2 и 4 секунды. После третьей неудачной попытки, исчерпания попыток webhook или блокировки адреса он отправляет событие в `payments.dlq`. Если процесс завершится после фиксации попытки, она входит в лимит. При повторной доставке после исчерпания лимита consumer пропускает обработку и публикует сообщение в DLQ.
+
+Если consumer не может прочитать или сохранить состояние в PostgreSQL, он учитывает уже известные ошибки и публикует сообщение обратно в `payments.new` со счётчиком `retry_count` после паузы 2 или 4 секунды. После третьей ошибки он публикует сообщение в `payments.dlq` с причиной ошибки. Исходное сообщение подтверждается после подтверждения новой публикации RabbitMQ. Если публикация не удалась, исходное сообщение возвращается в очередь.
+
+Некорректные сообщения, включая невалидный JSON и JSON не в виде объекта, отправляются в `payments.dlq`. Для таких тел исходные байты сохраняются в поле `raw_body_base64`.
+
+При повторной доставке consumer использует сохранённый результат платежа и счётчик завершённых попыток webhook. Успешный ответ и счётчик сохраняются в одной транзакции. Если процесс завершился до сохранения результата, попытка повторяется. Если получатель уже обработал запрос, уведомление может прийти повторно. Получатель может распознать повтор по `payment_id`.
 
 ## Тесты и проверки
 
@@ -197,6 +209,12 @@ poetry install
 
 ```bash
 poetry run pytest tests
+```
+
+После запуска локального тестового Compose можно проверить конкурентные POST, одну запись outbox и отправку в DLQ после трёх ошибок обработки. Тест временно добавляет ограничение PostgreSQL, отклоняющее смену статуса только для созданного им платежа:
+
+```bash
+PAYMENTS_COMPOSE_TEST=1 poetry run pytest tests/integration/test_compose.py
 ```
 
 Запустить mypy:
@@ -223,6 +241,8 @@ alembic upgrade head
 
 - `f94798bf4d12_create_payments_table.py`
 - `a3e044be3c52_create_outbox_table.py`
+- `8d923c0a74ee_track_webhook_delivery.py`
+- `c92162af4c76_track_processing_failures.py`
 
 ## Основные модули
 

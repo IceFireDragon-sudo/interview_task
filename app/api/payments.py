@@ -3,16 +3,13 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-from app.api.dependencies import verify_api_key
 from app.db.session import get_session
 from app.repositories.payments import get_payment_by_id
 from app.schemas.payment import PaymentAccepted, PaymentCreate, PaymentRead
 from app.services.payments import create_payment
 
 
-router = APIRouter(
-    prefix="/api/v1/payments", tags=["payments"], dependencies=[Depends(verify_api_key)]
-)
+router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 
 
 @router.post("", response_model=PaymentAccepted, status_code=status.HTTP_202_ACCEPTED)
@@ -27,6 +24,11 @@ async def create_payment_endpoint(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Idempotency-Key must not be empty",
+        )
+    if len(idempotency_key) > 255:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idempotency-Key must be at most 255 characters",
         )
     payment = await create_payment(payment_in, session, idempotency_key)
     response.headers["Location"] = f"/api/v1/payments/{payment.id}"

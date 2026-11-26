@@ -17,6 +17,9 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -54,6 +57,7 @@ services:
 
   outbox:
     build: .
+    restart: unless-stopped
     command: python -m app.workers.outbox
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/payments
@@ -67,6 +71,7 @@ services:
 
   consumer:
     build: .
+    restart: unless-stopped
     command: python -m app.broker.consumer
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/payments
@@ -80,3 +85,4 @@ services:
 
 volumes:
   postgres_data:
+  rabbitmq_data:

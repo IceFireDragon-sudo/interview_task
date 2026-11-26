@@ -1,4 +1,4 @@
-from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange, RabbitQueue
+from faststream.rabbit import Channel, ExchangeType, RabbitBroker, RabbitExchange, RabbitQueue
 
 from app.core.config import settings
 
@@ -39,6 +39,7 @@ payments_queue = RabbitQueue(
     routing_key=PAYMENTS_ROUTING_KEY,
     durable=True,
 )
+# Keep this queue bound so retries scheduled by earlier versions can drain.
 retry_queue = RabbitQueue(
     PAYMENTS_RETRY_QUEUE_NAME,
     routing_key=PAYMENTS_RETRY_ROUTING_KEY,
@@ -57,7 +58,10 @@ dlq_queue = RabbitQueue(
 
 
 def create_broker() -> RabbitBroker:
-    return RabbitBroker(settings.rabbitmq_url)
+    return RabbitBroker(
+        settings.rabbitmq_url,
+        default_channel=Channel(publisher_confirms=True, on_return_raises=True),
+    )
 
 
 async def declare_payment_topology(broker: RabbitBroker) -> None:

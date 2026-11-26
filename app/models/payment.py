@@ -3,7 +3,9 @@ from decimal import Decimal
 import enum
 import uuid
 
-from sqlalchemy import DateTime, Enum, Index, Numeric, String, Text, func
+from sqlalchemy import (
+    Boolean, DateTime, Enum, Index, Integer, Numeric, String, Text, false, func, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
@@ -63,6 +65,11 @@ class Payment(Base):
         Text,
         nullable=False,
     )
+    webhook_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    webhook_delivered: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # Existing column also counts an attempt reserved before processing starts.
+    processing_failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    processing_error: Mapped[str | None] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

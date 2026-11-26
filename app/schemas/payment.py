@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
-from pydantic import AnyUrl, BaseModel, ConfigDict, Field
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 
 from app.models.payment import PaymentCurrency, PaymentStatus
 
@@ -13,11 +13,11 @@ class PaymentAccepted(BaseModel):
 
 
 class PaymentCreate(BaseModel):
-    amount: Decimal = Field(gt=0, decimal_places=2)
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
     currency: PaymentCurrency
     description: str | None = Field(default=None, max_length=1000)
     metadata: dict = Field(default_factory=dict)
-    webhook_url: AnyUrl
+    webhook_url: AnyHttpUrl
 
 
 class PaymentRead(BaseModel):

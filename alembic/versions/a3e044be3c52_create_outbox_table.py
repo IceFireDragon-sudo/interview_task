@@ -58,4 +58,5 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_outbox_status"), table_name="outbox")
     op.drop_index(op.f("ix_outbox_aggregate_id"), table_name="outbox")
     op.drop_table("outbox")
+    op.execute("DROP TYPE outbox_status")
     # ### end Alembic commands ###

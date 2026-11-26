@@ -18,7 +18,6 @@ from app.models.payment import Payment  # noqa: F401
 logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 1
 BATCH_SIZE = 100
-MAX_OUTBOX_ATTEMPTS = 3
 
 
 async def publish_pending_outbox() -> None:
@@ -28,7 +27,7 @@ async def publish_pending_outbox() -> None:
             async with SessionLocal() as session:
                 result = await session.execute(
                     select(OutboxMessage)
-                    .where(OutboxMessage.status == OutboxStatus.pending)
+                    .where(OutboxMessage.status.in_((OutboxStatus.pending, OutboxStatus.failed)))
                     .order_by(OutboxMessage.created_at)
                     .limit(BATCH_SIZE)
                     .with_for_update(skip_locked=True)
@@ -37,24 +36,24 @@ async def publish_pending_outbox() -> None:
 
                 for message in messages:
                     try:
-                        await broker.publish(
-                            {**message.payload, "retry_count": 0},
-                            queue=payments_queue,
-                            exchange=payments_exchange,
-                            persist=True,
-                        )
+                        async with asyncio.timeout(5):
+                            await broker.publish(
+                                {**message.payload, "retry_count": 0},
+                                queue=payments_queue,
+                                exchange=payments_exchange,
+                                persist=True,
+                            )
                         message.status = OutboxStatus.published
                         message.published_at = datetime.now(UTC)
                         message.last_error = None
                     except Exception as exc:
+                        message.status = OutboxStatus.pending
                         message.attempts += 1
                         message.last_error = str(exc)[:1000]
                         logger.exception(
                             "Could not publish outbox message %s",
                             message.id,
                         )
-                        if message.attempts >= MAX_OUTBOX_ATTEMPTS:
-                            message.status = OutboxStatus.failed
 
                 await session.commit()
 
